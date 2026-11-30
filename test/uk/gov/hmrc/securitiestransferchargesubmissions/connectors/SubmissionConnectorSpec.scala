@@ -368,26 +368,54 @@ class SubmissionConnectorSpec extends SpecBase with LogCapturing:
       )
       logs.head.getThrowableProxy.getMessage shouldBe "boom"
 
-    "keep the per-record failures for upstream errors other than 401 and 403" in:
-      val (result, logs) = submitCapturingLogs(connectorFailingWith(UpstreamErrorResponse("Unable to parse ETMP create 201 response", 502)))
+    Seq(401, 403, 502).foreach { status =>
+      s"log the upstream status and keep the per-record failures when ETMP fails with $status" in:
+        val (result, logs) = submitCapturingLogs(connectorFailingWith(UpstreamErrorResponse("upstream failure", status)))
 
-      result.get.map(_.recordId) shouldBe Seq(1, 2)
-      result.get.foreach(_ shouldBe a[StcChargeFailure])
-      logs.map(_.getLevel) shouldBe Seq(Level.ERROR)
-      logs.head.getThrowableProxy.getMessage shouldBe "Unable to parse ETMP create 201 response"
-
-    Seq(401, 403).foreach { status =>
-      s"fail the submission with EtmpAuthorisationFailed and log it when ETMP returns $status" in:
-        val failure = UpstreamErrorResponse("Unexpected ETMP create response status", status)
-
-        val (result, logs) = submitCapturingLogs(connectorFailingWith(failure))
-
-        result.failed.get shouldBe EtmpAuthorisationFailed(status, failure)
-        logs.map(e => (e.getLevel, e.getFormattedMessage)) shouldBe Seq(
-          Level.ERROR -> s"ETMP rejected the submission with status $status [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
+        result.get shouldBe Seq(
+          StcChargeFailure(1, "500", "Failed to submit transfer to ETMP"),
+          StcChargeFailure(2, "500", "Failed to submit transfer to ETMP")
         )
-        logs.head.getThrowableProxy.getMessage shouldBe "Unexpected ETMP create response status"
+        logs.map(e => (e.getLevel, e.getFormattedMessage)) shouldBe Seq(
+          Level.ERROR -> s"Failed to submit transfers to ETMP with status $status [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
+        )
+        logs.head.getThrowableProxy.getMessage shouldBe "upstream failure"
     }
+
+    "keep the successful responses from other batches when one batch is rejected with 403" in:
+      val cfg = appConfigForTest(maxRecordsPerRequest = 2)
+      val submissionClient = new StubSubmissionClient:
+        override def submitTransfer(
+          subscriptionId: String,
+          correlationId: String,
+          request: StcTransactionCreateRequest
+        )(using uk.gov.hmrc.http.HeaderCarrier): Future[StcTransactionCreateResponse] =
+          if request.transactionDetails.map(_.recordId) == Seq(3, 4) then
+            Future.failed(UpstreamErrorResponse("forbidden", 403))
+          else
+            Future.successful(
+              StcTransactionCreateProcessed(
+                StcTransactionCreateProcessedBody(
+                  processingDate = "2026-03-30T12:00:00Z",
+                  charges = request.transactionDetails.map { td =>
+                    StcChargeSuccess(td.recordId, s"utrn-${td.recordId}", "Charge", s"ref-${td.recordId}", "STF", BigDecimal(10), "2026-04-30")
+                  }.toList
+                )
+              )
+            )
+      val connector = new SubmissionConnectorImpl(submissionClient, new SubmissionTransformer(cfg), cfg)
+
+      val result = Await.result(
+        connector.submitTransfers("stcId", "submission-123", "corr-1", declaration, (1 to 5).map(singleRequest)),
+        5.seconds
+      )
+
+      result.map(_.recordId).sorted shouldBe Seq(1, 2, 3, 4, 5)
+      result.collect { case c: StcChargeSuccess => c.recordId }.toSet shouldBe Set(1, 2, 5)
+      result.collect { case f: StcChargeFailure => f }.toSet shouldBe Set(
+        StcChargeFailure(3, "500", "Failed to submit transfer to ETMP"),
+        StcChargeFailure(4, "500", "Failed to submit transfer to ETMP")
+      )
 
   "SubmissionConnectorImpl.viewTransaction" should:
 

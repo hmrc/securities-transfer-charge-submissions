@@ -36,8 +36,6 @@ trait SubmissionConnector:
    *     returns multiple charges for the same `recordId`.
    *   - For downstream submission failures, synthetic [[StcChargeFailure]] responses are produced so
    *     that at least one response is returned for each input transfer.
-   *   - A failed future with [[EtmpAuthorisationFailed]] when ETMP rejects a request with 401 or 403,
-   *     as that is an authentication or configuration error rather than a problem with the records.
    *   - Response ordering is not guaranteed; callers should correlate by `recordId`.
    */
   def submitTransfers(
@@ -77,7 +75,6 @@ class SubmissionConnectorImpl @Inject()(
   private val FailedSubmissionErrorText = "Failed to submit transfer to ETMP"
   private val StcIdNotFoundErrorCode = "002"
   private val UtrnNotFoundErrorCode = "005"
-  private val AuthorisationFailureStatuses = Set(401, 403)
 
   override def submitTransfers(
     subscriptionId: String,
@@ -158,16 +155,18 @@ class SubmissionConnectorImpl @Inject()(
     correlationId: String,
     request: StcTransactionCreateRequest
   ): PartialFunction[Throwable, SingleTransferResponses] =
-    case e: UpstreamErrorResponse if AuthorisationFailureStatuses.contains(e.statusCode) =>
-      logger.error(s"ETMP rejected the submission with status ${e.statusCode} ${failureContext(correlationId, request)}", e)
-      throw EtmpAuthorisationFailed(e.statusCode, e)
     case e =>
-      logger.error(s"Failed to submit transfers to ETMP ${failureContext(correlationId, request)}", e)
+      logger.error(
+        s"Failed to submit transfers to ETMP${upstreamStatus(e)} [correlationId=$correlationId, " +
+          s"submissionId=${request.submissionId}, recordIds=${request.transactionDetails.map(_.recordId).mkString(",")}]",
+        e
+      )
       failedResponsesFor(request)
 
-  private def failureContext(correlationId: String, request: StcTransactionCreateRequest): String =
-    s"[correlationId=$correlationId, submissionId=${request.submissionId}, " +
-      s"recordIds=${request.transactionDetails.map(_.recordId).mkString(",")}]"
+  private def upstreamStatus(e: Throwable): String =
+    e match
+      case upstream: UpstreamErrorResponse => s" with status ${upstream.statusCode}"
+      case _                               => ""
 
   private def failedResponsesFor(
     request: StcTransactionCreateRequest
@@ -186,6 +185,3 @@ enum ViewTransactionResult:
   case UtrnNotFound
 
 final case class ViewTransactionFailed(message: String) extends RuntimeException(message)
-
-final case class EtmpAuthorisationFailed(status: Int, cause: Throwable)
-  extends RuntimeException(s"ETMP rejected the create request with status $status", cause)
