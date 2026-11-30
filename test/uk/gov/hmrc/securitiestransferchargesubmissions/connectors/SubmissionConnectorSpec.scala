@@ -343,16 +343,16 @@ class SubmissionConnectorSpec extends SpecBase with LogCapturing:
       new SubmissionConnectorImpl(submissionClient, new SubmissionTransformer(cfg), cfg)
 
     def submitCapturingLogs(connector: SubmissionConnectorImpl): (Try[Seq[SingleTransferResponse]], Seq[ILoggingEvent]) =
-      var result: Try[Seq[SingleTransferResponse]] = null
-      var logs: Seq[ILoggingEvent] = Nil
+      // withCaptureOfLoggingFrom returns Unit, so the result and logs are taken out of the closure.
+      var captured: (Try[Seq[SingleTransferResponse]], Seq[ILoggingEvent]) = (Try(Seq.empty), Seq.empty)
       withCaptureOfLoggingFrom(Logger(classOf[SubmissionConnectorImpl])) { events =>
-        result = Try(Await.result(
+        val result = Try(Await.result(
           connector.submitTransfers("stcId", "submission-123", "corr-1", declaration, Seq(singleRequest(1), singleRequest(2))),
           5.seconds
         ))
-        logs = events.toList
+        captured = (result, events)
       }
-      (result, logs)
+      captured
 
     "log the error with its stack trace and the correlationId, and keep the per-record failures" in:
       val failure = new RuntimeException("boom")
@@ -368,7 +368,11 @@ class SubmissionConnectorSpec extends SpecBase with LogCapturing:
       )
       logs.head.getThrowableProxy.getMessage shouldBe "boom"
 
-    Seq(401, 403, 502).foreach { status =>
+    Seq(
+      401 -> " (check the HIP credentials and configuration)",
+      403 -> " (check the HIP credentials and configuration)",
+      502 -> ""
+    ).foreach { (status, hint) =>
       s"log the upstream status and keep the per-record failures when ETMP fails with $status" in:
         val (result, logs) = submitCapturingLogs(connectorFailingWith(UpstreamErrorResponse("upstream failure", status)))
 
@@ -377,7 +381,7 @@ class SubmissionConnectorSpec extends SpecBase with LogCapturing:
           StcChargeFailure(2, "500", "Failed to submit transfer to ETMP")
         )
         logs.map(e => (e.getLevel, e.getFormattedMessage)) shouldBe Seq(
-          Level.ERROR -> s"Failed to submit transfers to ETMP with status $status [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
+          Level.ERROR -> s"Failed to submit transfers to ETMP with status $status$hint [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
         )
         logs.head.getThrowableProxy.getMessage shouldBe "upstream failure"
     }

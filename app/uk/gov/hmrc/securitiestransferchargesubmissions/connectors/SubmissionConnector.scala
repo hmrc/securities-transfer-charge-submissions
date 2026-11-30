@@ -75,6 +75,7 @@ class SubmissionConnectorImpl @Inject()(
   private val FailedSubmissionErrorText = "Failed to submit transfer to ETMP"
   private val StcIdNotFoundErrorCode = "002"
   private val UtrnNotFoundErrorCode = "005"
+  private val AuthorisationFailureStatuses = Set(401, 403)
 
   override def submitTransfers(
     subscriptionId: String,
@@ -163,8 +164,11 @@ class SubmissionConnectorImpl @Inject()(
       )
       failedResponsesFor(request)
 
+  // 401/403 are logged like any other failure, so every record still gets a response, but point at the likely cause.
   private def upstreamStatus(e: Throwable): String =
     e match
+      case upstream: UpstreamErrorResponse if AuthorisationFailureStatuses.contains(upstream.statusCode) =>
+        s" with status ${upstream.statusCode} (check the HIP credentials and configuration)"
       case upstream: UpstreamErrorResponse => s" with status ${upstream.statusCode}"
       case _                               => ""
 
