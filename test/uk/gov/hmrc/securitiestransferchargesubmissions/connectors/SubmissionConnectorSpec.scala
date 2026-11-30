@@ -16,7 +16,11 @@
 
 package uk.gov.hmrc.securitiestransferchargesubmissions.connectors
 
-import uk.gov.hmrc.http.HeaderCarrier
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.spi.ILoggingEvent
+import play.api.Logger
+import uk.gov.hmrc.http.{HeaderCarrier, UpstreamErrorResponse}
+import uk.gov.hmrc.play.bootstrap.tools.LogCapturing
 import uk.gov.hmrc.securitiestransferchargesubmissions.{SpecBase, StubSubmissionClient, ViewTransactionFixtures}
 import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.*
 import uk.gov.hmrc.securitiestransferchargesubmissions.config.AppConfig
@@ -31,8 +35,9 @@ import scala.concurrent.Promise
 import scala.concurrent.duration.DurationInt
 import scala.concurrent.Await
 import scala.collection.mutable.ArrayBuffer
+import scala.util.Try
 
-class SubmissionConnectorSpec extends SpecBase:
+class SubmissionConnectorSpec extends SpecBase with LogCapturing:
 
   given HeaderCarrier = HeaderCarrier()
 
@@ -324,6 +329,97 @@ class SubmissionConnectorSpec extends SpecBase:
       result.collect { case c: StcChargeSuccess => c.recordId -> c.utrn }.toSet shouldBe
         Set(1 -> "utrn-1", 2 -> "utrn-2", 3 -> "utrn-3")
       result.size shouldBe 3
+
+  "SubmissionConnectorImpl.submitTransfers when ETMP fails" should:
+    def connectorFailingWith(failure: Throwable): SubmissionConnectorImpl =
+      val cfg = appConfigForTest(maxRecordsPerRequest = 2)
+      val submissionClient = new StubSubmissionClient:
+        override def submitTransfer(
+          subscriptionId: String,
+          correlationId: String,
+          request: StcTransactionCreateRequest
+        )(using uk.gov.hmrc.http.HeaderCarrier): Future[StcTransactionCreateResponse] =
+          Future.failed(failure)
+      new SubmissionConnectorImpl(submissionClient, new SubmissionTransformer(cfg), cfg)
+
+    def submitCapturingLogs(connector: SubmissionConnectorImpl): (Try[Seq[SingleTransferResponse]], Seq[ILoggingEvent]) =
+      // withCaptureOfLoggingFrom returns Unit, so the result and logs are taken out of the closure.
+      var captured: (Try[Seq[SingleTransferResponse]], Seq[ILoggingEvent]) = (Try(Seq.empty), Seq.empty)
+      withCaptureOfLoggingFrom(Logger(classOf[SubmissionConnectorImpl])) { events =>
+        val result = Try(Await.result(
+          connector.submitTransfers("stcId", "submission-123", "corr-1", declaration, Seq(singleRequest(1), singleRequest(2))),
+          5.seconds
+        ))
+        captured = (result, events)
+      }
+      captured
+
+    "log the error with its stack trace and the correlationId, and keep the per-record failures" in:
+      val failure = new RuntimeException("boom")
+
+      val (result, logs) = submitCapturingLogs(connectorFailingWith(failure))
+
+      result.get shouldBe Seq(
+        StcChargeFailure(1, "500", "Failed to submit transfer to ETMP"),
+        StcChargeFailure(2, "500", "Failed to submit transfer to ETMP")
+      )
+      logs.map(e => (e.getLevel, e.getFormattedMessage)) shouldBe Seq(
+        Level.ERROR -> "Failed to submit transfers to ETMP [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
+      )
+      logs.head.getThrowableProxy.getMessage shouldBe "boom"
+
+    Seq(
+      401 -> " (check the HIP credentials and configuration)",
+      403 -> " (check the HIP credentials and configuration)",
+      502 -> ""
+    ).foreach { (status, hint) =>
+      s"log the upstream status and keep the per-record failures when ETMP fails with $status" in:
+        val (result, logs) = submitCapturingLogs(connectorFailingWith(UpstreamErrorResponse("upstream failure", status)))
+
+        result.get shouldBe Seq(
+          StcChargeFailure(1, "500", "Failed to submit transfer to ETMP"),
+          StcChargeFailure(2, "500", "Failed to submit transfer to ETMP")
+        )
+        logs.map(e => (e.getLevel, e.getFormattedMessage)) shouldBe Seq(
+          Level.ERROR -> s"Failed to submit transfers to ETMP with status $status$hint [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
+        )
+        logs.head.getThrowableProxy.getMessage shouldBe "upstream failure"
+    }
+
+    "keep the successful responses from other batches when one batch is rejected with 403" in:
+      val cfg = appConfigForTest(maxRecordsPerRequest = 2)
+      val submissionClient = new StubSubmissionClient:
+        override def submitTransfer(
+          subscriptionId: String,
+          correlationId: String,
+          request: StcTransactionCreateRequest
+        )(using uk.gov.hmrc.http.HeaderCarrier): Future[StcTransactionCreateResponse] =
+          if request.transactionDetails.map(_.recordId) == Seq(3, 4) then
+            Future.failed(UpstreamErrorResponse("forbidden", 403))
+          else
+            Future.successful(
+              StcTransactionCreateProcessed(
+                StcTransactionCreateProcessedBody(
+                  processingDate = "2026-03-30T12:00:00Z",
+                  charges = request.transactionDetails.map { td =>
+                    StcChargeSuccess(td.recordId, s"utrn-${td.recordId}", "Charge", s"ref-${td.recordId}", "STF", BigDecimal(10), "2026-04-30")
+                  }.toList
+                )
+              )
+            )
+      val connector = new SubmissionConnectorImpl(submissionClient, new SubmissionTransformer(cfg), cfg)
+
+      val result = Await.result(
+        connector.submitTransfers("stcId", "submission-123", "corr-1", declaration, (1 to 5).map(singleRequest)),
+        5.seconds
+      )
+
+      result.map(_.recordId).sorted shouldBe Seq(1, 2, 3, 4, 5)
+      result.collect { case c: StcChargeSuccess => c.recordId }.toSet shouldBe Set(1, 2, 5)
+      result.collect { case f: StcChargeFailure => f }.toSet shouldBe Set(
+        StcChargeFailure(3, "500", "Failed to submit transfer to ETMP"),
+        StcChargeFailure(4, "500", "Failed to submit transfer to ETMP")
+      )
 
   "SubmissionConnectorImpl.viewTransaction" should:
 

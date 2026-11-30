@@ -16,10 +16,11 @@
 
 package uk.gov.hmrc.securitiestransferchargesubmissions.connectors
 
+import play.api.Logging
 import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.{SubmissionClient, StcChargeFailure, StcTransactionCreateRequest, StcTransactionViewBadRequest, StcTransactionViewBusinessError, StcTransactionViewFound}
 import uk.gov.hmrc.securitiestransferchargesubmissions.config.AppConfig
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.{SingleTransferDeclaration, SingleTransferRequest, ViewTransferResponse}
-import uk.gov.hmrc.http.HeaderCarrier
+import uk.gov.hmrc.http.{HeaderCarrier, UpstreamErrorResponse}
 
 import javax.inject.{Inject, Singleton}
 import scala.concurrent.{ExecutionContext, Future}
@@ -65,7 +66,7 @@ class SubmissionConnectorImpl @Inject()(
   client: SubmissionClient,
   transformer: SubmissionTransformer,
   appConfig: AppConfig
-)(using ec: ExecutionContext) extends SubmissionConnector:
+)(using ec: ExecutionContext) extends SubmissionConnector with Logging:
 
   private type SingleTransferResponses = Seq[SingleTransferResponse]
   private type ChunkResponses = Seq[SingleTransferResponses]
@@ -74,6 +75,7 @@ class SubmissionConnectorImpl @Inject()(
   private val FailedSubmissionErrorText = "Failed to submit transfer to ETMP"
   private val StcIdNotFoundErrorCode = "002"
   private val UtrnNotFoundErrorCode = "005"
+  private val AuthorisationFailureStatuses = Set(401, 403)
 
   override def submitTransfers(
     subscriptionId: String,
@@ -148,12 +150,27 @@ class SubmissionConnectorImpl @Inject()(
     client
       .submitTransfer(subscriptionId, correlationId, request)
       .map(response => transformer.toSingleTransferResponses(request, response))
-      .recover(recoverSubmissionFailure(request))
+      .recover(recoverSubmissionFailure(correlationId, request))
 
   private def recoverSubmissionFailure(
+    correlationId: String,
     request: StcTransactionCreateRequest
   ): PartialFunction[Throwable, SingleTransferResponses] =
-    case _ => failedResponsesFor(request)
+    case e =>
+      logger.error(
+        s"Failed to submit transfers to ETMP${upstreamStatus(e)} [correlationId=$correlationId, " +
+          s"submissionId=${request.submissionId}, recordIds=${request.transactionDetails.map(_.recordId).mkString(",")}]",
+        e
+      )
+      failedResponsesFor(request)
+
+  // 401/403 are logged like any other failure, so every record still gets a response, but point at the likely cause.
+  private def upstreamStatus(e: Throwable): String =
+    e match
+      case upstream: UpstreamErrorResponse if AuthorisationFailureStatuses.contains(upstream.statusCode) =>
+        s" with status ${upstream.statusCode} (check the HIP credentials and configuration)"
+      case upstream: UpstreamErrorResponse => s" with status ${upstream.statusCode}"
+      case _                               => ""
 
   private def failedResponsesFor(
     request: StcTransactionCreateRequest
