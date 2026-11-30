@@ -342,6 +342,13 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       (contentAsJson(result) \ "error").as[String] shouldBe ErrorMessages.InvalidTransferData
       (contentAsJson(result) \ "details").isDefined shouldBe false
 
+    "return 500 with a service error when ETMP rejects the submission as unauthorised" in:
+      val result = controllerWithConnectorFailure(EtmpAuthorisationFailed(403, new RuntimeException("forbidden")))
+        .submitBatchAction("sub-123")(validSubmitRequest)
+
+      status(result) shouldBe INTERNAL_SERVER_ERROR
+      contentAsJson(result) shouldBe Json.obj("error" -> ErrorMessages.SubmitTransfersFailed)
+
     "not handle unexpected connector failures" in:
       val result = controllerWithConnectorFailure(new RuntimeException("boom"))
         .submitBatchAction("sub-123")(validSubmitRequest)

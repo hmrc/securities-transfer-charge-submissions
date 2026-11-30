@@ -28,6 +28,7 @@ object ErrorMessages:
   val StcIdNotFoundCode = "STC_ID_NOT_FOUND"
   val UtrnNotFoundCode = "UTRN_NOT_FOUND"
   val ViewTransactionFailed = "failed to retrieve transaction"
+  val SubmitTransfersFailed = "failed to submit transfers"
   val InvalidRequest = "invalid request"
   val InvalidCorrelationId = "correlation-id must be a UUID"
   val InvalidStcId = "subscription-id must be at most 15 characters"

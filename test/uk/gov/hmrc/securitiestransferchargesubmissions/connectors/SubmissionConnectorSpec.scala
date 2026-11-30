@@ -16,7 +16,11 @@
 
 package uk.gov.hmrc.securitiestransferchargesubmissions.connectors
 
-import uk.gov.hmrc.http.HeaderCarrier
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.spi.ILoggingEvent
+import play.api.Logger
+import uk.gov.hmrc.http.{HeaderCarrier, UpstreamErrorResponse}
+import uk.gov.hmrc.play.bootstrap.tools.LogCapturing
 import uk.gov.hmrc.securitiestransferchargesubmissions.{SpecBase, StubSubmissionClient, ViewTransactionFixtures}
 import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.*
 import uk.gov.hmrc.securitiestransferchargesubmissions.config.AppConfig
@@ -31,8 +35,9 @@ import scala.concurrent.Promise
 import scala.concurrent.duration.DurationInt
 import scala.concurrent.Await
 import scala.collection.mutable.ArrayBuffer
+import scala.util.Try
 
-class SubmissionConnectorSpec extends SpecBase:
+class SubmissionConnectorSpec extends SpecBase with LogCapturing:
 
   given HeaderCarrier = HeaderCarrier()
 
@@ -324,6 +329,65 @@ class SubmissionConnectorSpec extends SpecBase:
       result.collect { case c: StcChargeSuccess => c.recordId -> c.utrn }.toSet shouldBe
         Set(1 -> "utrn-1", 2 -> "utrn-2", 3 -> "utrn-3")
       result.size shouldBe 3
+
+  "SubmissionConnectorImpl.submitTransfers when ETMP fails" should:
+    def connectorFailingWith(failure: Throwable): SubmissionConnectorImpl =
+      val cfg = appConfigForTest(maxRecordsPerRequest = 2)
+      val submissionClient = new StubSubmissionClient:
+        override def submitTransfer(
+          subscriptionId: String,
+          correlationId: String,
+          request: StcTransactionCreateRequest
+        )(using uk.gov.hmrc.http.HeaderCarrier): Future[StcTransactionCreateResponse] =
+          Future.failed(failure)
+      new SubmissionConnectorImpl(submissionClient, new SubmissionTransformer(cfg), cfg)
+
+    def submitCapturingLogs(connector: SubmissionConnectorImpl): (Try[Seq[SingleTransferResponse]], Seq[ILoggingEvent]) =
+      var result: Try[Seq[SingleTransferResponse]] = null
+      var logs: Seq[ILoggingEvent] = Nil
+      withCaptureOfLoggingFrom(Logger(classOf[SubmissionConnectorImpl])) { events =>
+        result = Try(Await.result(
+          connector.submitTransfers("stcId", "submission-123", "corr-1", declaration, Seq(singleRequest(1), singleRequest(2))),
+          5.seconds
+        ))
+        logs = events.toList
+      }
+      (result, logs)
+
+    "log the error with its stack trace and the correlationId, and keep the per-record failures" in:
+      val failure = new RuntimeException("boom")
+
+      val (result, logs) = submitCapturingLogs(connectorFailingWith(failure))
+
+      result.get shouldBe Seq(
+        StcChargeFailure(1, "500", "Failed to submit transfer to ETMP"),
+        StcChargeFailure(2, "500", "Failed to submit transfer to ETMP")
+      )
+      logs.map(e => (e.getLevel, e.getFormattedMessage)) shouldBe Seq(
+        Level.ERROR -> "Failed to submit transfers to ETMP [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
+      )
+      logs.head.getThrowableProxy.getMessage shouldBe "boom"
+
+    "keep the per-record failures for upstream errors other than 401 and 403" in:
+      val (result, logs) = submitCapturingLogs(connectorFailingWith(UpstreamErrorResponse("Unable to parse ETMP create 201 response", 502)))
+
+      result.get.map(_.recordId) shouldBe Seq(1, 2)
+      result.get.foreach(_ shouldBe a[StcChargeFailure])
+      logs.map(_.getLevel) shouldBe Seq(Level.ERROR)
+      logs.head.getThrowableProxy.getMessage shouldBe "Unable to parse ETMP create 201 response"
+
+    Seq(401, 403).foreach { status =>
+      s"fail the submission with EtmpAuthorisationFailed and log it when ETMP returns $status" in:
+        val failure = UpstreamErrorResponse("Unexpected ETMP create response status", status)
+
+        val (result, logs) = submitCapturingLogs(connectorFailingWith(failure))
+
+        result.failed.get shouldBe EtmpAuthorisationFailed(status, failure)
+        logs.map(e => (e.getLevel, e.getFormattedMessage)) shouldBe Seq(
+          Level.ERROR -> s"ETMP rejected the submission with status $status [correlationId=corr-1, submissionId=submission-123, recordIds=1,2]"
+        )
+        logs.head.getThrowableProxy.getMessage shouldBe "Unexpected ETMP create response status"
+    }
 
   "SubmissionConnectorImpl.viewTransaction" should:
 

@@ -16,10 +16,11 @@
 
 package uk.gov.hmrc.securitiestransferchargesubmissions.connectors
 
+import play.api.Logging
 import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.{SubmissionClient, StcChargeFailure, StcTransactionCreateRequest, StcTransactionViewBadRequest, StcTransactionViewBusinessError, StcTransactionViewFound}
 import uk.gov.hmrc.securitiestransferchargesubmissions.config.AppConfig
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.{SingleTransferDeclaration, SingleTransferRequest, ViewTransferResponse}
-import uk.gov.hmrc.http.HeaderCarrier
+import uk.gov.hmrc.http.{HeaderCarrier, UpstreamErrorResponse}
 
 import javax.inject.{Inject, Singleton}
 import scala.concurrent.{ExecutionContext, Future}
@@ -35,6 +36,8 @@ trait SubmissionConnector:
    *     returns multiple charges for the same `recordId`.
    *   - For downstream submission failures, synthetic [[StcChargeFailure]] responses are produced so
    *     that at least one response is returned for each input transfer.
+   *   - A failed future with [[EtmpAuthorisationFailed]] when ETMP rejects a request with 401 or 403,
+   *     as that is an authentication or configuration error rather than a problem with the records.
    *   - Response ordering is not guaranteed; callers should correlate by `recordId`.
    */
   def submitTransfers(
@@ -65,7 +68,7 @@ class SubmissionConnectorImpl @Inject()(
   client: SubmissionClient,
   transformer: SubmissionTransformer,
   appConfig: AppConfig
-)(using ec: ExecutionContext) extends SubmissionConnector:
+)(using ec: ExecutionContext) extends SubmissionConnector with Logging:
 
   private type SingleTransferResponses = Seq[SingleTransferResponse]
   private type ChunkResponses = Seq[SingleTransferResponses]
@@ -74,6 +77,7 @@ class SubmissionConnectorImpl @Inject()(
   private val FailedSubmissionErrorText = "Failed to submit transfer to ETMP"
   private val StcIdNotFoundErrorCode = "002"
   private val UtrnNotFoundErrorCode = "005"
+  private val AuthorisationFailureStatuses = Set(401, 403)
 
   override def submitTransfers(
     subscriptionId: String,
@@ -148,12 +152,22 @@ class SubmissionConnectorImpl @Inject()(
     client
       .submitTransfer(subscriptionId, correlationId, request)
       .map(response => transformer.toSingleTransferResponses(request, response))
-      .recover(recoverSubmissionFailure(request))
+      .recover(recoverSubmissionFailure(correlationId, request))
 
   private def recoverSubmissionFailure(
+    correlationId: String,
     request: StcTransactionCreateRequest
   ): PartialFunction[Throwable, SingleTransferResponses] =
-    case _ => failedResponsesFor(request)
+    case e: UpstreamErrorResponse if AuthorisationFailureStatuses.contains(e.statusCode) =>
+      logger.error(s"ETMP rejected the submission with status ${e.statusCode} ${failureContext(correlationId, request)}", e)
+      throw EtmpAuthorisationFailed(e.statusCode, e)
+    case e =>
+      logger.error(s"Failed to submit transfers to ETMP ${failureContext(correlationId, request)}", e)
+      failedResponsesFor(request)
+
+  private def failureContext(correlationId: String, request: StcTransactionCreateRequest): String =
+    s"[correlationId=$correlationId, submissionId=${request.submissionId}, " +
+      s"recordIds=${request.transactionDetails.map(_.recordId).mkString(",")}]"
 
   private def failedResponsesFor(
     request: StcTransactionCreateRequest
@@ -172,3 +186,6 @@ enum ViewTransactionResult:
   case UtrnNotFound
 
 final case class ViewTransactionFailed(message: String) extends RuntimeException(message)
+
+final case class EtmpAuthorisationFailed(status: Int, cause: Throwable)
+  extends RuntimeException(s"ETMP rejected the create request with status $status", cause)

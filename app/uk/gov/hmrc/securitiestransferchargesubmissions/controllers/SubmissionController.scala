@@ -23,7 +23,7 @@ import uk.gov.hmrc.auth.core.{AuthConnector, AuthorisedFunctions}
 import uk.gov.hmrc.play.bootstrap.backend.controller.BackendController
 import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.StcTransactionCreateResponse.given
 import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.{StcTransactionCreateProcessed, StcTransactionCreateProcessedBody}
-import uk.gov.hmrc.securitiestransferchargesubmissions.connectors.{SubmissionConnector, ViewTransactionResult}
+import uk.gov.hmrc.securitiestransferchargesubmissions.connectors.{EtmpAuthorisationFailed, SubmissionConnector, ViewTransactionResult}
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.SubmissionBatchPayload
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.ApiErrorResponse
 import uk.gov.hmrc.securitiestransferchargesubmissions.services.ErrorMessages
@@ -153,3 +153,5 @@ class SubmissionController @Inject()(
       badRequest(ErrorMessages.InvalidTransferData, Some(JsError.toJson(e.errors)))
     case _: IllegalArgumentException =>
       badRequest(ErrorMessages.InvalidTransferData)
+    case _: EtmpAuthorisationFailed =>
+      InternalServerError(ApiErrorResponse.asJson(ErrorMessages.SubmitTransfersFailed))
