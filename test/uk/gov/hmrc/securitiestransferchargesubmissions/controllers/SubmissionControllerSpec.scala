@@ -25,7 +25,7 @@ import play.api.libs.json.{JsArray, JsError, JsResultException, JsValue, Json}
 import play.api.mvc.AnyContentAsText
 import play.api.test.Helpers.*
 import play.api.test.{FakeRequest, Helpers}
-import uk.gov.hmrc.auth.core.{AuthConnector, MissingBearerToken}
+import uk.gov.hmrc.auth.core.{AuthConnector, Enrolment, EnrolmentIdentifier, Enrolments, MissingBearerToken}
 import uk.gov.hmrc.auth.core.authorise.Predicate
 import uk.gov.hmrc.auth.core.retrieve.Retrieval
 import uk.gov.hmrc.http.HeaderCarrier
@@ -74,9 +74,16 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
     )(using hc: HeaderCarrier): Future[Seq[SingleTransferResponse]] =
       Future.successful(Seq(StcChargeFailure(1, "400", "bad input")))
 
-  private val stubAuthConnector = new AuthConnector {
-    override def authorise[A](predicate: Predicate, retrieval: Retrieval[A])(implicit hc: HeaderCarrier, ec: ExecutionContext): Future[A] = Future.successful(().asInstanceOf[A])
+  private def stcEnrolments(stcId: String, state: String = "Activated"): Enrolments =
+    Enrolments(Set(Enrolment("HMRC-STC-ORG", Seq(EnrolmentIdentifier("STCID", stcId)), state)))
+
+  private def authConnectorFor(result: => Future[Enrolments]) = new AuthConnector {
+    override def authorise[A](predicate: Predicate, retrieval: Retrieval[A])(implicit hc: HeaderCarrier, ec: ExecutionContext): Future[A] =
+      result.asInstanceOf[Future[A]]
   }
+
+  // Entitled to "stc-123", the STC ID used by the requests in this spec.
+  private val stubAuthConnector = authConnectorFor(Future.successful(stcEnrolments("stc-123")))
 
   private val controller = new SubmissionController(controllerComponents, successConnector, stubAuthConnector)
   private val controllerWithFailure = new SubmissionController(controllerComponents, failingConnector, stubAuthConnector)
@@ -399,13 +406,79 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       val messages = details.value.flatMap(d => (d \ "message").asOpt[String]).toSeq
       messages should contain only ErrorMessages.MissingRequiredHeaders
 
+    "return 403 without calling ETMP when the caller is not entitled to the STC ID" in:
+      val request = FakeRequest("POST", "/submission/sub-123")
+        .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-999")
+        .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
 
-  private def viewController(response: => Future[ViewTransactionResult]) =
+      val result = submitControllerWith(authConnectorFor(Future.successful(stcEnrolments("stc-123"))))
+        .submitBatchAction("sub-123").apply(request)
+
+      status(result) shouldBe FORBIDDEN
+      (contentAsJson(result) \ "error").as[String] shouldBe ErrorMessages.NotEntitledToStcId
+
+    "return 403 when the STC enrolment is not activated" in:
+      val request = FakeRequest("POST", "/submission/sub-123")
+        .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-123")
+        .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
+
+      val result = submitControllerWith(authConnectorFor(Future.successful(stcEnrolments("stc-123", "Inactive"))))
+        .submitBatchAction("sub-123").apply(request)
+
+      status(result) shouldBe FORBIDDEN
+
+    "return 403 when the caller has no STC enrolment" in:
+      val request = FakeRequest("POST", "/submission/sub-123")
+        .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-123")
+        .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
+
+      val result = submitControllerWith(authConnectorFor(Future.successful(Enrolments(Set.empty))))
+        .submitBatchAction("sub-123").apply(request)
+
+      status(result) shouldBe FORBIDDEN
+
+    "return 401 when there is no valid session" in:
+      val request = FakeRequest("POST", "/submission/sub-123")
+        .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-123")
+        .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
+
+      val result = submitControllerWith(authConnectorFor(Future.failed(new MissingBearerToken)))
+        .submitBatchAction("sub-123").apply(request)
+
+      // The app's error handler maps this to 401 (covered in the integration tests).
+      Await.ready(result, 5.seconds).value.get.failed.get shouldBe a[MissingBearerToken]
+
+    "return 400 rather than 403 when headers are missing and the caller is not entitled" in:
+      val request = FakeRequest("POST", "/submission/sub-123")
+        .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
+
+      val result = submitControllerWith(authConnectorFor(Future.successful(Enrolments(Set.empty))))
+        .submitBatchAction("sub-123").apply(request)
+
+      status(result) shouldBe BAD_REQUEST
+
+  private def submitControllerWith(auth: AuthConnector) =
+    new SubmissionController(controllerComponents, new StubSubmissionConnector:
+      override def submitTransfers(
+        subscriptionId: String,
+        submissionId: String,
+        correlationId: String,
+        declaration: SingleTransferDeclaration,
+        transfers: Seq[SingleTransferRequest]
+      )(using hc: HeaderCarrier): Future[Seq[SingleTransferResponse]] =
+        Future.failed(new AssertionError("ETMP must not be called")),
+      auth)
+
+
+  private def viewControllerWith(auth: AuthConnector, response: => Future[ViewTransactionResult]) =
     val connector = new StubSubmissionConnector:
       override def viewTransaction(subscriptionId: String, utrn: String, correlationId: String)(using
         HeaderCarrier
       ) = response
-    new SubmissionController(controllerComponents, connector, stubAuthConnector)
+    new SubmissionController(controllerComponents, connector, auth)
+
+  private def viewController(response: => Future[ViewTransactionResult], entitledTo: String = "stc-123") =
+    viewControllerWith(authConnectorFor(Future.successful(stcEnrolments(entitledTo))), response)
 
   private val viewCorrelationId = "f0bd1f32-de51-45cc-9b18-0520d6e3ab1a"
 
@@ -479,7 +552,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       viewDetailMessages(result) should contain only ErrorMessages.InvalidCorrelationId
 
     "return 400 without calling ETMP when the STC ID is longer than 15 characters" in:
-      val result = viewController(unreachableViewConnector)
+      val result = viewController(unreachableViewConnector, entitledTo = "X" * 16)
         .viewTransactionAction("utrn-1")(viewRequestWith("correlation-id" -> viewCorrelationId, "subscription-id" -> "X" * 16))
 
       status(result) shouldBe BAD_REQUEST
@@ -492,7 +565,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       viewDetailMessages(result) should contain only ErrorMessages.InvalidUtrn
 
     "report every invalid input at once" in:
-      val result = viewController(unreachableViewConnector)
+      val result = viewController(unreachableViewConnector, entitledTo = "X" * 16)
         .viewTransactionAction("1234567890123")(viewRequestWith("correlation-id" -> "corr-1", "subscription-id" -> "X" * 16))
 
       status(result) shouldBe BAD_REQUEST
@@ -515,7 +588,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
           captured.set(Some((subscriptionId, utrn, correlationId)))
           Future.successful(ViewTransactionResult.UtrnNotFound)
 
-      val result = new SubmissionController(controllerComponents, connector, stubAuthConnector)
+      val result = new SubmissionController(controllerComponents, connector, authConnectorFor(Future.successful(stcEnrolments("stc-9"))))
         .viewTransactionAction("utrn-9")(
           viewRequestWith("correlation-id" -> s" $viewCorrelationId ", "subscription-id" -> " stc-9 ")
         )
@@ -530,10 +603,42 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       Await.result(result.failed, 5.seconds) shouldBe a[MissingBearerToken]
 
     "accept inputs at the maximum allowed lengths" in:
-      val result = viewController(Future.successful(ViewTransactionResult.UtrnNotFound))
+      val result = viewController(Future.successful(ViewTransactionResult.UtrnNotFound), entitledTo = "X" * 15)
         .viewTransactionAction("1" * 12)(viewRequestWith("correlation-id" -> viewCorrelationId, "subscription-id" -> "X" * 15))
 
       status(result) shouldBe NOT_FOUND
+
+    "return 403 without calling ETMP when the caller is not entitled to the STC ID" in:
+      val result = viewControllerWith(authConnectorFor(Future.successful(stcEnrolments("stc-999"))), unreachableViewConnector)
+        .viewTransactionAction("utrn-1")(viewRequest)
+
+      status(result) shouldBe FORBIDDEN
+      (contentAsJson(result) \ "error").as[String] shouldBe ErrorMessages.NotEntitledToStcId
+
+    "return 403 when the STC enrolment is not activated" in:
+      val result = viewControllerWith(authConnectorFor(Future.successful(stcEnrolments("stc-123", "Inactive"))), unreachableViewConnector)
+        .viewTransactionAction("utrn-1")(viewRequest)
+
+      status(result) shouldBe FORBIDDEN
+
+    "return 403 when the caller has no STC enrolment" in:
+      val result = viewControllerWith(authConnectorFor(Future.successful(Enrolments(Set.empty))), unreachableViewConnector)
+        .viewTransactionAction("utrn-1")(viewRequest)
+
+      status(result) shouldBe FORBIDDEN
+
+    "return 401 when there is no valid session" in:
+      val result = viewControllerWith(authConnectorFor(Future.failed(new MissingBearerToken)), unreachableViewConnector)
+        .viewTransactionAction("utrn-1")(viewRequest)
+
+      // The app's error handler maps this to 401 (covered in the integration tests).
+      Await.ready(result, 5.seconds).value.get.failed.get shouldBe a[MissingBearerToken]
+
+    "return 400 rather than 403 when headers are missing and the caller is not entitled" in:
+      val result = viewControllerWith(authConnectorFor(Future.successful(Enrolments(Set.empty))), unreachableViewConnector)
+        .viewTransactionAction("utrn-1")(viewRequestWith("correlation-id" -> viewCorrelationId))
+
+      status(result) shouldBe BAD_REQUEST
 
   override def afterAll(): Unit =
     Await.result(summon[ActorSystem].terminate(), 5.seconds)

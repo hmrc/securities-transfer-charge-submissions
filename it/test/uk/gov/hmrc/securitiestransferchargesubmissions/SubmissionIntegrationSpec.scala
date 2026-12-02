@@ -60,6 +60,7 @@ class SubmissionIntegrationSpec
   override def beforeEach(): Unit =
     super.beforeEach()
     etmpWireMock.resetAll()
+    StubAuthConnector.reset()
 
   override def afterAll(): Unit =
     etmpWireMock.stop()
@@ -186,7 +187,7 @@ class SubmissionIntegrationSpec
         val response = wsClient
           .url(s"$baseUrl/securities-transfer-charge-submissions/submission/sub-002")
           .addHttpHeaders(
-            "subscription-id" -> "sub-id"
+            "subscription-id" -> "sub-id-001"
           )
           .post(payload)
           .futureValue
@@ -213,7 +214,7 @@ class SubmissionIntegrationSpec
           .url(s"$baseUrl/securities-transfer-charge-submissions/submission/sub-003")
           .addHttpHeaders(
             "correlation-id" -> "corr",
-            "subscription-id" -> "sub-id"
+            "subscription-id" -> "sub-id-001"
           )
           .post(payload)
           .futureValue
@@ -293,7 +294,7 @@ class SubmissionIntegrationSpec
           .url(s"$baseUrl/securities-transfer-charge-submissions/submission/sub-004")
           .addHttpHeaders(
             "correlation-id" -> "corr",
-            "subscription-id" -> "sub-id"
+            "subscription-id" -> "sub-id-001"
           )
           .post(payload)
           .futureValue
@@ -308,7 +309,7 @@ class SubmissionIntegrationSpec
           .url(s"$baseUrl/securities-transfer-charge-submissions/submission/sub-005")
           .addHttpHeaders(
             "correlation-id" -> "corr",
-            "subscription-id" -> "sub-id"
+            "subscription-id" -> "sub-id-001"
           )
           .post("{invalid json")
           .futureValue
@@ -403,7 +404,7 @@ class SubmissionIntegrationSpec
           .url(s"$baseUrl/securities-transfer-charge-submissions/submission/sub-006")
           .addHttpHeaders(
             "correlation-id" -> "corr",
-            "subscription-id" -> "sub-id-006"
+            "subscription-id" -> "sub-id-001"
           )
           .post(payload)
           .futureValue
@@ -509,7 +510,7 @@ class SubmissionIntegrationSpec
         )
 
         etmpWireMock.stubFor(
-          post(urlPathEqualTo("/RESTAdapter/stc/transaction/sub-id-007"))
+          post(urlPathEqualTo("/RESTAdapter/stc/transaction/sub-id-001"))
             .willReturn(
               aResponse()
                 .withStatus(201)
@@ -522,7 +523,7 @@ class SubmissionIntegrationSpec
           .url(s"$baseUrl/securities-transfer-charge-submissions/submission/sub-007")
           .addHttpHeaders(
             "correlation-id" -> "corr",
-            "subscription-id" -> "sub-id-007"
+            "subscription-id" -> "sub-id-001"
           )
           .post(payload)
           .futureValue
@@ -638,3 +639,103 @@ class SubmissionIntegrationSpec
 
       response.status shouldBe 400
       detailMessages(response.json) should contain("missing required headers: correlation-id and subscription-id")
+
+    "return 403 without calling ETMP when the caller is not entitled to the STC ID" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq("someone-else"))))
+
+      val response = getTransaction(requiredHeaders*)
+
+      response.status shouldBe 403
+      (response.json \ "error").as[String] shouldBe "not entitled to the requested STC ID"
+      etmpWireMock.verify(0, getRequestedFor(urlPathEqualTo(etmpViewPath)))
+
+    "return 403 without calling ETMP when the STC enrolment is not activated" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq("sub-id-001"), "Inactive")))
+
+      getTransaction(requiredHeaders*).status shouldBe 403
+      etmpWireMock.verify(0, getRequestedFor(urlPathEqualTo(etmpViewPath)))
+
+    "return 403 without calling ETMP when the caller has no STC enrolment" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq.empty)))
+
+      getTransaction(requiredHeaders*).status shouldBe 403
+      etmpWireMock.verify(0, getRequestedFor(urlPathEqualTo(etmpViewPath)))
+
+    "return 401 without calling ETMP when there is no valid session" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.NoSession)
+
+      getTransaction(requiredHeaders*).status shouldBe 401
+      etmpWireMock.verify(0, getRequestedFor(urlPathEqualTo(etmpViewPath)))
+
+    "return 400 rather than 403 when headers are missing and the caller is not entitled" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq.empty)))
+
+      getTransaction("correlation-id" -> correlationId).status shouldBe 400
+
+  "POST /securities-transfer-charge-submissions/submission/:submissionId authorisation" should:
+
+    val etmpCreatePath = "/RESTAdapter/stc/transaction/sub-id-001"
+    val validBody = Json.obj(
+      "declaration" -> Json.obj(
+        "role1" -> "1", "name" -> "Declarant Name", "addr1" -> "123 Main Street",
+        "postcode" -> "AB12CD", "country" -> "GB", "isCorrectInfo" -> true
+      ),
+      "transfers" -> Json.arr(
+        Json.obj(
+          "recordId" -> 1,
+          "transactionDetails" -> Json.obj(
+            "transactionType" -> 1, "typeOfSecurity" -> "Ordinary Shares", "numberOfShares" -> 100,
+            "originalChargingPoint" -> "2026-01-15", "considerationActual" -> 5000,
+            "isConnectedPartiesTransactions" -> false, "companyName" -> "Test Corporation"
+          ),
+          "mainSellerDetails" -> Json.obj(
+            "sellerName" -> "Seller Name", "addr1" -> "100 Seller Lane", "postcode" -> "AB12CD", "country" -> "GB"
+          ),
+          "mainBuyerDetails" -> Json.obj(
+            "buyerName" -> "Buyer Name", "addr1" -> "50 Buyer Road", "postcode" -> "AB12CD", "country" -> "GB",
+            "email" -> "buyer@example.com", "taxRate" -> 1
+          )
+        )
+      )
+    )
+
+    def postSubmission(headers: (String, String)*) =
+      wsClient
+        .url(s"$baseUrl/securities-transfer-charge-submissions/submission/sub-001")
+        .addHttpHeaders(headers*)
+        .post(validBody)
+        .futureValue
+
+    val requiredHeaders = Seq("correlation-id" -> "corr-123", "subscription-id" -> "sub-id-001")
+
+    "return 403 without calling ETMP when the caller is not entitled to the STC ID" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq("someone-else"))))
+
+      val response = postSubmission(requiredHeaders*)
+
+      response.status shouldBe 403
+      (response.json \ "error").as[String] shouldBe "not entitled to the requested STC ID"
+      etmpWireMock.verify(0, postRequestedFor(urlPathEqualTo(etmpCreatePath)))
+
+    "return 403 without calling ETMP when the STC enrolment is not activated" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq("sub-id-001"), "Inactive")))
+
+      postSubmission(requiredHeaders*).status shouldBe 403
+      etmpWireMock.verify(0, postRequestedFor(urlPathEqualTo(etmpCreatePath)))
+
+    "return 403 without calling ETMP when the caller has no STC enrolment" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq.empty)))
+
+      postSubmission(requiredHeaders*).status shouldBe 403
+      etmpWireMock.verify(0, postRequestedFor(urlPathEqualTo(etmpCreatePath)))
+
+    "return 401 without calling ETMP when there is no valid session" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.NoSession)
+
+      postSubmission(requiredHeaders*).status shouldBe 401
+      etmpWireMock.verify(0, postRequestedFor(urlPathEqualTo(etmpCreatePath)))
+
+    "return 400 rather than 403 when headers are missing and the caller is not entitled" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq.empty)))
+
+      postSubmission("subscription-id" -> "sub-id-001").status shouldBe 400

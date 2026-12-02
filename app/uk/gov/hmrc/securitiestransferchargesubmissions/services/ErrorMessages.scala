@@ -24,6 +24,7 @@ object ErrorMessages:
   val MissingRequiredHeaders = "missing required headers: correlation-id and subscription-id"
   val InvalidRequestCode = "INVALID_REQUEST"
   val StcIdNotFound = "STC ID not found"
+  val NotEntitledToStcId = "not entitled to the requested STC ID"
   val UtrnNotFound = "UTRN not found"
   val StcIdNotFoundCode = "STC_ID_NOT_FOUND"
   val UtrnNotFoundCode = "UTRN_NOT_FOUND"
