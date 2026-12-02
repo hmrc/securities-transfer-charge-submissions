@@ -76,6 +76,10 @@ class AppConfig @Inject()(config: Configuration, servicesConfig: ServicesConfig)
     .getOptional[Int]("microservice.services.etmp-transaction.create.max-concurrent-calls")
     .getOrElse(3)
 
+  // The enrolment that entitles a caller to an STC ID
+  val stcEnrolmentKey: String = config.get[String]("auth.stc-enrolment.key")
+  val stcEnrolmentIdentifier: String = config.get[String]("auth.stc-enrolment.identifier")
+
   // NRS Configuration
 
   val nrsBaseUrl: String = servicesConfig.baseUrl("nrs")

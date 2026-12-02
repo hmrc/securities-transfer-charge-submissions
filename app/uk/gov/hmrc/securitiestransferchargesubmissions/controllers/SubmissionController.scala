@@ -22,6 +22,7 @@ import play.api.mvc.*
 import uk.gov.hmrc.auth.core.retrieve.v2.Retrievals
 import uk.gov.hmrc.auth.core.{AuthConnector, AuthorisedFunctions, Enrolments}
 import uk.gov.hmrc.play.bootstrap.backend.controller.BackendController
+import uk.gov.hmrc.securitiestransferchargesubmissions.config.AppConfig
 import uk.gov.hmrc.securitiestransferchargesubmissions.connectors.{SubmissionConnector, ViewTransactionResult}
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.SubmissionBatchPayload
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.ApiErrorResponse
@@ -34,7 +35,8 @@ import scala.concurrent.{ExecutionContext, Future}
 class SubmissionController @Inject()(
   cc: ControllerComponents,
   submissionConnector: SubmissionConnector,
-  val authConnector: AuthConnector
+  val authConnector: AuthConnector,
+  appConfig: AppConfig
 )(using ec: ExecutionContext) extends BackendController(cc) with AuthorisedFunctions with Logging:
 
   def submitBatchAction(submissionId: String): Action[AnyContent] = Action.async { implicit request =>
@@ -77,8 +79,6 @@ class SubmissionController @Inject()(
 
   // Limits from the ETMP STC Transaction View OAS; checked here so caller mistakes are 400s, not ETMP failures.
   private val CorrelationIdPattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$".r
-  private val StcEnrolmentKey = "HMRC-STC-ORG"
-  private val StcIdentifierKey = "STCID"
   private val MaxStcIdLength = 15
   private val MaxUtrnLength = 12
 
@@ -102,9 +102,9 @@ class SubmissionController @Inject()(
   private def checkEntitled(enrolments: Enrolments)(headers: (String, String)): Either[Result, (String, String)] =
     val (_, subscriptionId) = headers
     val entitled = enrolments
-      .getEnrolment(StcEnrolmentKey)
+      .getEnrolment(appConfig.stcEnrolmentKey)
       .filter(_.isActivated)
-      .flatMap(_.getIdentifier(StcIdentifierKey))
+      .flatMap(_.getIdentifier(appConfig.stcEnrolmentIdentifier))
       .exists(_.value == subscriptionId)
     if entitled then Right(headers)
     else

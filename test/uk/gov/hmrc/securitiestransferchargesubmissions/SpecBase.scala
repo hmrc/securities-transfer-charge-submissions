@@ -71,6 +71,11 @@ trait SpecBase extends AnyWordSpec
       |  }
       |}
       |
+      |auth.stc-enrolment {
+      |  key = "HMRC-STC-ORG"
+      |  identifier = "STCID"
+      |}
+      |
       |nrs.retries = ["1s", "2s", "4s"]
       |""".stripMargin
   )

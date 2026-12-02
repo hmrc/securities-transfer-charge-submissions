@@ -19,8 +19,6 @@ package uk.gov.hmrc.securitiestransferchargesubmissions.controllers
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.Materializer
 import org.scalatest.BeforeAndAfterAll
-import org.scalatest.matchers.should.Matchers
-import org.scalatest.wordspec.AnyWordSpec
 import play.api.libs.json.{JsArray, JsError, JsResultException, JsValue, Json}
 import play.api.mvc.AnyContentAsText
 import play.api.test.Helpers.*
@@ -34,7 +32,7 @@ import uk.gov.hmrc.securitiestransferchargesubmissions.connectors.*
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.*
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.{BuyerTaxRate, DeclarationRole, SubmissionBatchPayload, TransferType}
 import uk.gov.hmrc.securitiestransferchargesubmissions.services.ErrorMessages
-import uk.gov.hmrc.securitiestransferchargesubmissions.{StubSubmissionConnector, ViewTransactionFixtures}
+import uk.gov.hmrc.securitiestransferchargesubmissions.{SpecBase, StubSubmissionConnector, ViewTransactionFixtures}
 
 import java.time.LocalDate
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
@@ -44,7 +42,7 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.Future
 import scala.concurrent.duration.DurationInt
 
-class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndAfterAll:
+class SubmissionControllerSpec extends SpecBase with BeforeAndAfterAll:
 
   private given ActorSystem = ActorSystem("SubmissionControllerSpec")
   private given Materializer = Materializer.matFromSystem
@@ -85,8 +83,8 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
   // Entitled to "stc-123", the STC ID used by the requests in this spec.
   private val stubAuthConnector = authConnectorFor(Future.successful(stcEnrolments("stc-123")))
 
-  private val controller = new SubmissionController(controllerComponents, successConnector, stubAuthConnector)
-  private val controllerWithFailure = new SubmissionController(controllerComponents, failingConnector, stubAuthConnector)
+  private val controller = new SubmissionController(controllerComponents, successConnector, stubAuthConnector, appConfig)
+  private val controllerWithFailure = new SubmissionController(controllerComponents, failingConnector, stubAuthConnector, appConfig)
 
   private def singleRequest(recordId: Int): SingleTransferRequest =
     SingleTransferRequest(
@@ -174,7 +172,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
         transfers: Seq[SingleTransferRequest]
       )(using hc: HeaderCarrier): Future[Seq[SingleTransferResponse]] =
         Future.failed(failure)
-    new SubmissionController(controllerComponents, connector, stubAuthConnector)
+    new SubmissionController(controllerComponents, connector, stubAuthConnector, appConfig)
 
   "SubmissionController.submitBatchAction" should:
     "return 201 for a valid single-record request list" in:
@@ -328,7 +326,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
         .withHeaders("correlation-id" -> "  corr-1  ", "subscription-id" -> " stc-123 ")
         .withJsonBody(Json.toJson(payload(transfers)))
 
-      val result = new SubmissionController(controllerComponents, capturingConnector, stubAuthConnector)
+      val result = new SubmissionController(controllerComponents, capturingConnector, stubAuthConnector, appConfig)
         .submitBatchAction("path-sub")(request)
 
       status(result) shouldBe CREATED
@@ -372,7 +370,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
           called.set(true)
           Future.successful(Seq.empty)
 
-      val result = new SubmissionController(controllerComponents, connector, rejectingAuthConnector)
+      val result = new SubmissionController(controllerComponents, connector, rejectingAuthConnector, appConfig)
         .submitBatchAction("sub-123")(validSubmitRequest)
 
       Await.result(result.failed, 5.seconds) shouldBe a[MissingBearerToken]
@@ -467,7 +465,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
         transfers: Seq[SingleTransferRequest]
       )(using hc: HeaderCarrier): Future[Seq[SingleTransferResponse]] =
         Future.failed(new AssertionError("ETMP must not be called")),
-      auth)
+      auth, appConfig)
 
 
   private def viewControllerWith(auth: AuthConnector, response: => Future[ViewTransactionResult]) =
@@ -475,7 +473,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       override def viewTransaction(subscriptionId: String, utrn: String, correlationId: String)(using
         HeaderCarrier
       ) = response
-    new SubmissionController(controllerComponents, connector, auth)
+    new SubmissionController(controllerComponents, connector, auth, appConfig)
 
   private def viewController(response: => Future[ViewTransactionResult], entitledTo: String = "stc-123") =
     viewControllerWith(authConnectorFor(Future.successful(stcEnrolments(entitledTo))), response)
@@ -588,7 +586,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
           captured.set(Some((subscriptionId, utrn, correlationId)))
           Future.successful(ViewTransactionResult.UtrnNotFound)
 
-      val result = new SubmissionController(controllerComponents, connector, authConnectorFor(Future.successful(stcEnrolments("stc-9"))))
+      val result = new SubmissionController(controllerComponents, connector, authConnectorFor(Future.successful(stcEnrolments("stc-9"))), appConfig)
         .viewTransactionAction("utrn-9")(
           viewRequestWith("correlation-id" -> s" $viewCorrelationId ", "subscription-id" -> " stc-9 ")
         )
@@ -597,7 +595,7 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       captured.get shouldBe Some(("stc-9", "utrn-9", viewCorrelationId))
 
     "fail without calling the connector when the caller is not authorised" in:
-      val result = new SubmissionController(controllerComponents, new StubSubmissionConnector {}, rejectingAuthConnector)
+      val result = new SubmissionController(controllerComponents, new StubSubmissionConnector {}, rejectingAuthConnector, appConfig)
         .viewTransactionAction("utrn-1")(viewRequest)
 
       Await.result(result.failed, 5.seconds) shouldBe a[MissingBearerToken]
