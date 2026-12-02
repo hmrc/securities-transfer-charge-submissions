@@ -33,6 +33,8 @@ import play.api.libs.ws.DefaultBodyWritables.writeableOf_String
 import play.api.inject.bind
 import uk.gov.hmrc.auth.core.AuthConnector
 
+import java.time.{Clock, Instant, ZoneOffset}
+
 class SubmissionIntegrationSpec
     extends AnyWordSpec
     with Matchers
@@ -41,6 +43,8 @@ class SubmissionIntegrationSpec
     with GuiceOneServerPerSuite
     with BeforeAndAfterAll
     with BeforeAndAfterEach:
+
+  private val fixedClock = Clock.fixed(Instant.parse("2026-04-09T10:15:30Z"), ZoneOffset.UTC)
 
   private val etmpWireMockPort = 6002
   private val etmpWireMock = new WireMockServer(
@@ -75,7 +79,10 @@ class SubmissionIntegrationSpec
         "microservice.services.etmp-transaction.create.max-retries" -> 0,
         "microservice.services.etmp-transaction.view.max-retries" -> 0
       )
-      .overrides(bind[AuthConnector].to[StubAuthConnector])
+      .overrides(
+        bind[AuthConnector].to[StubAuthConnector],
+        bind[Clock].toInstance(fixedClock)
+      )
       .build()
 
   "POST /securities-transfer-charge-submissions/submission/:submissionId" when:
@@ -416,7 +423,7 @@ class SubmissionIntegrationSpec
         charges.map(c => (c \ "errorText").as[String]) shouldBe List("Invalid request", "Invalid request")
 
     "happy path: multiple transfers returns all charges" should:
-      "return all charges for multiple transfers" in:
+      "return all charges for multiple transfers, with this service's UTC time as the processingDate" in:
         val payload = Json.obj(
           "declaration" -> Json.obj(
             "role1" -> "1",
@@ -531,6 +538,7 @@ class SubmissionIntegrationSpec
         val charges = (response.json \ "success" \ "charges").as[List[play.api.libs.json.JsObject]]
         charges should have size 2
         charges.map(c => (c \ "recordId").as[Int]) should contain theSameElementsInOrderAs List(10, 11)
+        (response.json \ "success" \ "processingDate").as[String] shouldBe "2026-04-09T10:15:30Z"
 
   "GET /securities-transfer-charge-submissions/submission/:utrn" should:
 

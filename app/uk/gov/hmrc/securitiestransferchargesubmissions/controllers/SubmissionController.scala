@@ -27,8 +27,9 @@ import uk.gov.hmrc.securitiestransferchargesubmissions.connectors.{SubmissionCon
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.SubmissionBatchPayload
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.ApiErrorResponse
 import uk.gov.hmrc.securitiestransferchargesubmissions.services.ErrorMessages
+import uk.gov.hmrc.securitiestransferchargesubmissions.utils.DateTimeUtils
 
-import java.time.LocalDate
+import java.time.Clock
 import javax.inject.{Inject, Singleton}
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -36,7 +37,8 @@ import scala.concurrent.{ExecutionContext, Future}
 class SubmissionController @Inject()(
   cc: ControllerComponents,
   submissionConnector: SubmissionConnector,
-  val authConnector: AuthConnector
+  val authConnector: AuthConnector,
+  clock: Clock
 )(using ec: ExecutionContext) extends BackendController(cc) with AuthorisedFunctions with Logging:
 
   def submitBatchAction(submissionId: String): Action[AnyContent] = Action.async { implicit request =>
@@ -55,7 +57,7 @@ class SubmissionController @Inject()(
             .map { charges =>
               Created(Json.toJson(StcTransactionCreateProcessed(
                 success = StcTransactionCreateProcessedBody(
-                  processingDate = LocalDate.now().toString,
+                  processingDate = DateTimeUtils.utcDateTimeNow(clock),
                   charges = charges.toList
                 )
               )))
