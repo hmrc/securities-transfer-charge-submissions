@@ -26,7 +26,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.play.guice.GuiceOneServerPerSuite
 import play.api.Application
 import play.api.inject.guice.GuiceApplicationBuilder
-import play.api.libs.json.{JsArray, JsValue, Json}
+import play.api.libs.json.{JsArray, JsObject, JsValue, Json}
 import play.api.libs.ws.WSClient
 import play.api.libs.ws.JsonBodyWritables.writeableOf_JsValue
 import play.api.libs.ws.DefaultBodyWritables.writeableOf_String
@@ -416,7 +416,7 @@ class SubmissionIntegrationSpec
         charges.map(c => (c \ "errorText").as[String]) shouldBe List("Invalid request", "Invalid request")
 
     "happy path: multiple transfers returns all charges" should:
-      "return all charges for multiple transfers" in:
+      "return all charges for multiple transfers, without ETMP's processingDate" in:
         val payload = Json.obj(
           "declaration" -> Json.obj(
             "role1" -> "1",
@@ -528,9 +528,10 @@ class SubmissionIntegrationSpec
           .futureValue
 
         response.status shouldBe 201
-        val charges = (response.json \ "success" \ "charges").as[List[play.api.libs.json.JsObject]]
+        val charges = (response.json \ "success" \ "charges").as[List[JsObject]]
         charges should have size 2
         charges.map(c => (c \ "recordId").as[Int]) should contain theSameElementsInOrderAs List(10, 11)
+        (response.json \ "success").as[JsObject].keys shouldBe Set("charges")
 
   "GET /securities-transfer-charge-submissions/submission/:utrn" should:
 

@@ -19,7 +19,6 @@ package uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import play.api.libs.json.Json
-import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.StcTransactionCreateResponse.given
 import uk.gov.hmrc.http.{HttpResponse, UpstreamErrorResponse}
 
 class StcTransactionCreateResponseSpec extends AnyWordSpec with Matchers:
@@ -169,13 +168,3 @@ class StcTransactionCreateResponseSpec extends AnyWordSpec with Matchers:
       Json.toJson[StcCharge](StcChargeSuccess(1, "u", "d", "r", "STF", BigDecimal(10), "2026-04-30")) shouldBe
         Json.obj("recordId" -> 1, "utrn" -> "u", "chargeTypeDescription" -> "d", "chargeReference" -> "r",
           "chargeType" -> "STF", "chargeAmount" -> 10, "chargeDueDate" -> "2026-04-30")
-
-    "write failure charges inside a processed response without extra fields" in:
-      val processed = StcTransactionCreateProcessed(StcTransactionCreateProcessedBody("2026-03-30", List(StcChargeFailure(2, "500", "boom"))))
-
-      Json.toJson(processed) shouldBe Json.obj(
-        "success" -> Json.obj(
-          "processingDate" -> "2026-03-30",
-          "charges"        -> Json.arr(Json.obj("recordId" -> 2, "errorCode" -> "500", "errorText" -> "boom"))
-        )
-      )

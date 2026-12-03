@@ -274,30 +274,34 @@ class SubmissionControllerSpec extends AnyWordSpec with Matchers with BeforeAndA
       val result = controllerWithFailure.submitBatchAction("sub-123").apply(request)
 
       status(result) shouldBe CREATED
-      val responseBody = contentAsString(result)
-      responseBody should include("\"recordId\":1")
-      responseBody should include("\"errorCode\":\"400\"")
-      responseBody should include("bad input")
+      contentAsJson(result) shouldBe Json.obj(
+        "success" -> Json.obj(
+          "charges" -> Json.arr(Json.obj("recordId" -> 1, "errorCode" -> "400", "errorText" -> "bad input"))
+        )
+      )
 
-    "return the charges as JSON, with a processingDate" in:
+    "return the charges as JSON, without a processingDate" in:
       val request = FakeRequest("POST", "/submission/sub-123")
         .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-123")
         .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
 
       val json = contentAsJson(controller.submitBatchAction("sub-123").apply(request))
 
-      (json \ "success" \ "charges").as[JsArray].value shouldBe Seq(
-        Json.obj(
-          "recordId"              -> 1,
-          "utrn"                  -> "utrn-1",
-          "chargeTypeDescription" -> "Charge",
-          "chargeReference"       -> "ref-1",
-          "chargeType"            -> "STF",
-          "chargeAmount"          -> 10,
-          "chargeDueDate"         -> "2026-04-30"
+      json shouldBe Json.obj(
+        "success" -> Json.obj(
+          "charges" -> Json.arr(
+            Json.obj(
+              "recordId"              -> 1,
+              "utrn"                  -> "utrn-1",
+              "chargeTypeDescription" -> "Charge",
+              "chargeReference"       -> "ref-1",
+              "chargeType"            -> "STF",
+              "chargeAmount"          -> 10,
+              "chargeDueDate"         -> "2026-04-30"
+            )
+          )
         )
       )
-      (json \ "success" \ "processingDate").as[String] should fullyMatch regex """\d{4}-\d{2}-\d{2}"""
 
     "pass the path submissionId, trimmed headers, declaration and transfers to the connector" in:
       val captured = new AtomicReference[Option[(String, String, String, SingleTransferDeclaration, Seq[SingleTransferRequest])]](None)

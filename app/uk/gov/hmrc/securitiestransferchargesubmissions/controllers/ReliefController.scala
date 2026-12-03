@@ -44,7 +44,7 @@ class ReliefController @Inject() (
         .map(reliefs => Ok(Json.toJson(reliefs)))
         .recover { case e =>
           logger.warn("Could not get reliefs from ETMP", e)
-          BadGateway(Json.toJson(ApiErrorResponse("RELIEFS_UNAVAILABLE")))
+          BadGateway(ApiErrorResponse.asJson("RELIEFS_UNAVAILABLE"))
         }
     }
   }

@@ -21,14 +21,11 @@ import play.api.libs.json.*
 import play.api.mvc.*
 import uk.gov.hmrc.auth.core.{AuthConnector, AuthorisedFunctions}
 import uk.gov.hmrc.play.bootstrap.backend.controller.BackendController
-import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.StcTransactionCreateResponse.given
-import uk.gov.hmrc.securitiestransferchargesubmissions.clients.etmp.{StcTransactionCreateProcessed, StcTransactionCreateProcessedBody}
 import uk.gov.hmrc.securitiestransferchargesubmissions.connectors.{SubmissionConnector, ViewTransactionResult}
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.SubmissionBatchPayload
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.ApiErrorResponse
 import uk.gov.hmrc.securitiestransferchargesubmissions.services.ErrorMessages
 
-import java.time.LocalDate
 import javax.inject.{Inject, Singleton}
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -52,14 +49,7 @@ class SubmissionController @Inject()(
               declaration = payload.declaration,
               transfers = payload.transfers
             )
-            .map { charges =>
-              Created(Json.toJson(StcTransactionCreateProcessed(
-                success = StcTransactionCreateProcessedBody(
-                  processingDate = LocalDate.now().toString,
-                  charges = charges.toList
-                )
-              )))
-            }
+            .map(charges => Created(Json.obj("success" -> Json.obj("charges" -> charges))))
             .recover(handleClientMappingErrors)
     }
   }   

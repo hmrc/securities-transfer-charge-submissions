@@ -58,10 +58,6 @@ object StcTransactionCreateResponse:
   given Reads[StcTransactionCreateBusinessErrorBody] = Json.reads[StcTransactionCreateBusinessErrorBody]
   given Reads[StcTransactionCreateBusinessError] = Json.reads[StcTransactionCreateBusinessError]
 
-
-  given Writes[StcTransactionCreateProcessedBody] = Json.writes[StcTransactionCreateProcessedBody]
-  given Writes[StcTransactionCreateProcessed] = Json.writes[StcTransactionCreateProcessed]
-
   def fromHttpResponse(response: HttpResponse): StcTransactionCreateResponse =
     response.status match
       case 201 =>
