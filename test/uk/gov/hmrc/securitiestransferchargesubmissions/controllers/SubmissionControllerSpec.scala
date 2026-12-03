@@ -81,6 +81,9 @@ class SubmissionControllerSpec extends SpecBase with BeforeAndAfterAll:
       result.asInstanceOf[Future[A]]
   }
 
+  private def severalStcEnrolments(ids: String*): Enrolments =
+    Enrolments(ids.map(id => Enrolment("HMRC-STC-ORG", Seq(EnrolmentIdentifier("STCID", id)), "Activated")).toSet)
+
   // Entitled to "stc-123", the STC ID used by the requests in this spec.
   private val stubAuthConnector = authConnectorFor(Future.successful(stcEnrolments("stc-123")))
 
@@ -443,6 +446,29 @@ class SubmissionControllerSpec extends SpecBase with BeforeAndAfterAll:
 
       status(result) shouldBe FORBIDDEN
 
+    "return 201 when the caller holds several STC enrolments and the requested one is among them" in:
+      val request = FakeRequest("POST", "/submission/sub-123")
+        .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-123")
+        .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
+
+      // Every ordering of the enrolments must work, so try the requested ID in each position.
+      Seq(Seq("stc-123", "other-1", "other-2"), Seq("other-1", "stc-123", "other-2"), Seq("other-1", "other-2", "stc-123")).foreach { ids =>
+        val result = controllerWith(successConnector, authConnectorFor(Future.successful(severalStcEnrolments(ids*))))
+          .submitBatchAction("sub-123").apply(request)
+
+        status(result) shouldBe CREATED
+      }
+
+    "return 403 when the caller holds several STC enrolments and none is the requested one" in:
+      val request = FakeRequest("POST", "/submission/sub-123")
+        .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-123")
+        .withJsonBody(Json.toJson(payload(Seq(singleRequest(1)))))
+
+      val result = submitControllerWith(authConnectorFor(Future.successful(severalStcEnrolments("other-1", "other-2"))))
+        .submitBatchAction("sub-123").apply(request)
+
+      status(result) shouldBe FORBIDDEN
+
     "return 401 when there is no valid session" in:
       val request = FakeRequest("POST", "/submission/sub-123")
         .withHeaders("correlation-id" -> "corr-1", "subscription-id" -> "stc-123")
@@ -629,6 +655,22 @@ class SubmissionControllerSpec extends SpecBase with BeforeAndAfterAll:
 
     "return 403 when the caller has no STC enrolment" in:
       val result = viewControllerWith(authConnectorFor(Future.successful(Enrolments(Set.empty))), unreachableViewConnector)
+        .viewTransactionAction("utrn-1")(viewRequest)
+
+      status(result) shouldBe FORBIDDEN
+
+    "return 200 when the caller holds several STC enrolments and the requested one is among them" in:
+      Seq(Seq("stc-123", "other-1"), Seq("other-1", "stc-123")).foreach { ids =>
+        val result = viewControllerWith(
+          authConnectorFor(Future.successful(severalStcEnrolments(ids*))),
+          Future.successful(ViewTransactionResult.UtrnNotFound)
+        ).viewTransactionAction("utrn-1")(viewRequest)
+
+        status(result) shouldBe NOT_FOUND // reached ETMP, so the entitlement check passed
+      }
+
+    "return 403 when the caller holds several STC enrolments and none is the requested one" in:
+      val result = viewControllerWith(authConnectorFor(Future.successful(severalStcEnrolments("other-1", "other-2"))), unreachableViewConnector)
         .viewTransactionAction("utrn-1")(viewRequest)
 
       status(result) shouldBe FORBIDDEN

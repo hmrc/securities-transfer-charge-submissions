@@ -83,11 +83,12 @@ class StcEntitledAction @Inject()(
 
   private def checkEntitled(enrolments: Enrolments)(headers: (String, String)): Either[Result, (String, String)] =
     val (_, subscriptionId) = headers
-    val entitled = enrolments
-      .getEnrolment(appConfig.stcEnrolmentKey)
-      .filter(_.isActivated)
-      .flatMap(_.getIdentifier(appConfig.stcEnrolmentIdentifier))
-      .exists(_.value == subscriptionId)
+    // A caller can hold several STC enrolments (one per STC ID), so look at all of them, not just the first.
+    val entitled = enrolments.enrolments.exists { enrolment =>
+      enrolment.key == appConfig.stcEnrolmentKey &&
+        enrolment.isActivated &&
+        enrolment.getIdentifier(appConfig.stcEnrolmentIdentifier).exists(_.value == subscriptionId)
+    }
     if entitled then Right(headers)
     else
       logger.warn("Caller is not entitled to the requested STC ID")

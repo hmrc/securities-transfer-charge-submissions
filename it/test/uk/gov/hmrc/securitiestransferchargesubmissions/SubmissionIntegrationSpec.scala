@@ -661,6 +661,13 @@ class SubmissionIntegrationSpec
       getTransaction(requiredHeaders*).status shouldBe 403
       etmpWireMock.verify(0, getRequestedFor(urlPathEqualTo(etmpViewPath)))
 
+    "return 200 when the caller holds several STC enrolments and the requested one is among them" in:
+      StubAuthConnector.behaviour.set(StubAuthConnector.Enrolled(StubAuthConnector.stcEnrolments(Seq("other-1", "sub-id-001", "other-2"))))
+      stubEtmpView(422, Json.obj("errors" -> Json.obj("processingDate" -> "2026-04-09T10:00:00Z", "code" -> "005", "text" -> "UTRN not found")))
+
+      getTransaction(requiredHeaders*).status shouldBe 404 // reached ETMP, so the entitlement check passed
+      etmpWireMock.verify(1, getRequestedFor(urlPathEqualTo(etmpViewPath)))
+
     "return 401 without calling ETMP when there is no valid session" in:
       StubAuthConnector.behaviour.set(StubAuthConnector.NoSession)
 
