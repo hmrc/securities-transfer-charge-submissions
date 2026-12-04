@@ -16,14 +16,34 @@
 
 package uk.gov.hmrc.securitiestransferchargesubmissions
 
-import uk.gov.hmrc.auth.core.AuthConnector
 import uk.gov.hmrc.auth.core.authorise.Predicate
 import uk.gov.hmrc.auth.core.retrieve.Retrieval
+import uk.gov.hmrc.auth.core.{AuthConnector, Enrolments, MissingBearerToken}
 import uk.gov.hmrc.http.HeaderCarrier
 
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.{ExecutionContext, Future}
 
+/** Stub of the auth service. Every call returns the current `StubAuthConnector.behaviour`; by default the caller
+  * holds an activated STC enrolment for `sub-id-001`, the STC ID used throughout the tests. Only one STC
+  * enrolment is supported because `Enrolments.getEnrolment` returns the first match by key.
+  */
 class StubAuthConnector extends AuthConnector {
   override def authorise[A](predicate: Predicate, retrieval: Retrieval[A])(implicit hc: HeaderCarrier, ec: ExecutionContext): Future[A] =
-    Future.successful(().asInstanceOf[A])
+    StubAuthConnector.behaviour.get() match
+      case StubAuthConnector.NoSession          => Future.failed(new MissingBearerToken)
+      case StubAuthConnector.Enrolled(enrolments) => Future.successful(enrolments.asInstanceOf[A])
 }
+
+object StubAuthConnector:
+  sealed trait Behaviour
+  case object NoSession extends Behaviour
+  final case class Enrolled(enrolments: Enrolments) extends Behaviour
+
+  def stcEnrolments(stcIds: Seq[String], state: String = "Activated"): Enrolments = StcEnrolments(stcIds, state)
+
+  private val defaultBehaviour: Behaviour = Enrolled(stcEnrolments(Seq("sub-id-001")))
+
+  val behaviour = new AtomicReference[Behaviour](defaultBehaviour)
+
+  def reset(): Unit = behaviour.set(defaultBehaviour)

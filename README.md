@@ -20,9 +20,31 @@ Current submission endpoint:
 
 After submission, transfer details can be viewed and amended if required, although not all fields are amendable.
 
+### Authorisation
+
+Callers are authorised by an STC enrolment on their auth session. The front-end reads the same enrolment to get the STC ID it sends in `subscription-id`.
+
+| | |
+|---|---|
+| Enrolment key | `HMRC-STC-ORG` |
+| Identifier name | `STCID` |
+| State | must be `Activated` |
+
+Both `POST /submission/:submissionId` and `GET /submission/:utrn` check that the `STCID` identifier on the caller's enrolment equals the `subscription-id` header. The check runs before any call to ETMP.
+
+| Outcome | Response |
+|---------|----------|
+| No valid auth session | `401` |
+| Required headers missing or blank | `400` (checked after authentication and before entitlement, so a caller with no session and no headers gets `401`) |
+| No activated STC enrolment, or its `STCID` differs from `subscription-id` | `403` with `{ "error": "not entitled to the requested STC ID" }` |
+
+The key and identifier name are configured under `auth.stc-enrolment.key` and `auth.stc-enrolment.identifier` in `application.conf`.
+
+The `utrn` is not in the auth session, so nothing checks it against the caller. Whether the UTRN belongs to the STC ID is decided by ETMP.
+
 ### Request validation strategy
 
-Validation runs in three phases. Each phase short-circuits if it finds a problem, so callers always get the most actionable error first:
+Validation runs in three phases, after the entitlement check described above. Each phase short-circuits if it finds a problem, so callers always get the most actionable error first:
 
 | Phase | What is checked | Behaviour |
 |-------|----------------|-----------|
