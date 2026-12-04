@@ -35,7 +35,7 @@ Both `POST /submission/:submissionId` and `GET /submission/:utrn` check that the
 | Outcome | Response |
 |---------|----------|
 | No valid auth session | `401` |
-| Required headers missing or blank | `400` (checked before entitlement) |
+| Required headers missing or blank | `400` (checked after authentication and before entitlement, so a caller with no session and no headers gets `401`) |
 | No activated STC enrolment, or its `STCID` differs from `subscription-id` | `403` with `{ "error": "not entitled to the requested STC ID" }` |
 
 The key and identifier name are configured under `auth.stc-enrolment.key` and `auth.stc-enrolment.identifier` in `application.conf`.

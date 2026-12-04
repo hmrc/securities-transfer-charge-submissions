@@ -21,6 +21,8 @@ import play.api.libs.json.{JsArray, Json}
 import play.api.mvc.*
 import uk.gov.hmrc.auth.core.retrieve.v2.Retrievals
 import uk.gov.hmrc.auth.core.{AuthConnector, AuthorisedFunctions, Enrolments}
+import uk.gov.hmrc.http.HeaderCarrier
+import uk.gov.hmrc.play.http.HeaderCarrierConverter
 import uk.gov.hmrc.securitiestransferchargesubmissions.config.AppConfig
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.ApiErrorResponse
 import uk.gov.hmrc.securitiestransferchargesubmissions.services.ErrorMessages
@@ -58,8 +60,7 @@ class StcEntitledAction @Inject()(
     request: Request[A],
     block: StcEntitledRequest[A] => Future[Result]
   ): Future[Result] =
-    given hc: uk.gov.hmrc.http.HeaderCarrier =
-      uk.gov.hmrc.play.http.HeaderCarrierConverter.fromRequest(request)
+    given hc: HeaderCarrier = HeaderCarrierConverter.fromRequest(request)
 
     authorised().retrieve(Retrievals.allEnrolments) { enrolments =>
       requiredHeaders(request).flatMap(checkEntitled(enrolments)) match
@@ -82,7 +83,7 @@ class StcEntitledAction @Inject()(
         )
 
   private def checkEntitled(enrolments: Enrolments)(headers: (String, String)): Either[Result, (String, String)] =
-    val (_, subscriptionId) = headers
+    val (correlationId, subscriptionId) = headers
     // A caller can hold several STC enrolments (one per STC ID), so look at all of them, not just the first.
     val entitled = enrolments.enrolments.exists { enrolment =>
       enrolment.key == appConfig.stcEnrolmentKey &&
@@ -91,7 +92,7 @@ class StcEntitledAction @Inject()(
     }
     if entitled then Right(headers)
     else
-      logger.warn("Caller is not entitled to the requested STC ID")
+      logger.warn(s"Caller is not entitled to the requested STC ID (correlation-id: $correlationId)")
       Left(Results.Forbidden(ApiErrorResponse.asJson(ErrorMessages.NotEntitledToStcId)))
 
   private def headerValue(request: RequestHeader, name: String): Option[String] =

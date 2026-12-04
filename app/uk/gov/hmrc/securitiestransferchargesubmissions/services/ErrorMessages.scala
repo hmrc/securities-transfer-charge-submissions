@@ -31,5 +31,4 @@ object ErrorMessages:
   val ViewTransactionFailed = "failed to retrieve transaction"
   val InvalidRequest = "invalid request"
   val InvalidCorrelationId = "correlation-id must be a UUID"
-  val InvalidStcId = "subscription-id must be at most 15 characters"
   val InvalidUtrn = "utrn must be 1 to 12 characters"

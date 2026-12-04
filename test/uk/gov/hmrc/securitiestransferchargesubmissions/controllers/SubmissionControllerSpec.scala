@@ -23,7 +23,7 @@ import play.api.libs.json.{JsArray, JsError, JsResultException, JsValue, Json}
 import play.api.mvc.{AnyContentAsText, BodyParsers}
 import play.api.test.Helpers.*
 import play.api.test.{FakeRequest, Helpers}
-import uk.gov.hmrc.auth.core.{AuthConnector, Enrolment, EnrolmentIdentifier, Enrolments, MissingBearerToken}
+import uk.gov.hmrc.auth.core.{AuthConnector, Enrolments, MissingBearerToken}
 import uk.gov.hmrc.auth.core.authorise.Predicate
 import uk.gov.hmrc.auth.core.retrieve.Retrieval
 import uk.gov.hmrc.http.HeaderCarrier
@@ -33,7 +33,7 @@ import uk.gov.hmrc.securitiestransferchargesubmissions.controllers.actions.StcEn
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.api.*
 import uk.gov.hmrc.securitiestransferchargesubmissions.models.{BuyerTaxRate, DeclarationRole, SubmissionBatchPayload, TransferType}
 import uk.gov.hmrc.securitiestransferchargesubmissions.services.ErrorMessages
-import uk.gov.hmrc.securitiestransferchargesubmissions.{SpecBase, StubSubmissionConnector, ViewTransactionFixtures}
+import uk.gov.hmrc.securitiestransferchargesubmissions.{SpecBase, StcEnrolments, StubSubmissionConnector, ViewTransactionFixtures}
 
 import java.time.LocalDate
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
@@ -74,15 +74,14 @@ class SubmissionControllerSpec extends SpecBase with BeforeAndAfterAll:
       Future.successful(Seq(StcChargeFailure(1, "400", "bad input")))
 
   private def stcEnrolments(stcId: String, state: String = "Activated"): Enrolments =
-    Enrolments(Set(Enrolment("HMRC-STC-ORG", Seq(EnrolmentIdentifier("STCID", stcId)), state)))
+    StcEnrolments(Seq(stcId), state)
 
   private def authConnectorFor(result: => Future[Enrolments]) = new AuthConnector {
     override def authorise[A](predicate: Predicate, retrieval: Retrieval[A])(implicit hc: HeaderCarrier, ec: ExecutionContext): Future[A] =
       result.asInstanceOf[Future[A]]
   }
 
-  private def severalStcEnrolments(ids: String*): Enrolments =
-    Enrolments(ids.map(id => Enrolment("HMRC-STC-ORG", Seq(EnrolmentIdentifier("STCID", id)), "Activated")).toSet)
+  private def severalStcEnrolments(ids: String*): Enrolments = StcEnrolments(ids)
 
   // Entitled to "stc-123", the STC ID used by the requests in this spec.
   private val stubAuthConnector = authConnectorFor(Future.successful(stcEnrolments("stc-123")))
@@ -583,13 +582,6 @@ class SubmissionControllerSpec extends SpecBase with BeforeAndAfterAll:
       status(result) shouldBe BAD_REQUEST
       viewDetailMessages(result) should contain only ErrorMessages.InvalidCorrelationId
 
-    "return 400 without calling ETMP when the STC ID is longer than 15 characters" in:
-      val result = viewController(unreachableViewConnector, entitledTo = "X" * 16)
-        .viewTransactionAction("utrn-1")(viewRequestWith("correlation-id" -> viewCorrelationId, "subscription-id" -> "X" * 16))
-
-      status(result) shouldBe BAD_REQUEST
-      viewDetailMessages(result) should contain only ErrorMessages.InvalidStcId
-
     "return 400 without calling ETMP when the UTRN is longer than 12 characters" in:
       val result = viewController(unreachableViewConnector).viewTransactionAction("1234567890123")(viewRequest)
 
@@ -597,12 +589,12 @@ class SubmissionControllerSpec extends SpecBase with BeforeAndAfterAll:
       viewDetailMessages(result) should contain only ErrorMessages.InvalidUtrn
 
     "report every invalid input at once" in:
-      val result = viewController(unreachableViewConnector, entitledTo = "X" * 16)
-        .viewTransactionAction("1234567890123")(viewRequestWith("correlation-id" -> "corr-1", "subscription-id" -> "X" * 16))
+      val result = viewController(unreachableViewConnector)
+        .viewTransactionAction("1234567890123")(viewRequestWith("correlation-id" -> "corr-1", "subscription-id" -> "stc-123"))
 
       status(result) shouldBe BAD_REQUEST
       viewDetailMessages(result) should contain theSameElementsAs Seq(
-        ErrorMessages.InvalidCorrelationId, ErrorMessages.InvalidStcId, ErrorMessages.InvalidUtrn
+        ErrorMessages.InvalidCorrelationId, ErrorMessages.InvalidUtrn
       )
 
     "return 400 without calling ETMP when the UTRN is blank" in:

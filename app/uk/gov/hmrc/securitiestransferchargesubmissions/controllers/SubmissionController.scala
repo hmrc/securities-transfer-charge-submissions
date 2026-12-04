@@ -72,13 +72,11 @@ class SubmissionController @Inject()(
 
   // Limits from the ETMP STC Transaction View OAS; checked here so caller mistakes are 400s, not ETMP failures.
   private val CorrelationIdPattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$".r
-  private val MaxStcIdLength = 15
   private val MaxUtrnLength = 12
 
   private def validateViewInputs(utrn: String)(request: StcEntitledRequest[?]): Either[Result, Unit] =
     val errors = Seq(
       Option.when(!CorrelationIdPattern.matches(request.correlationId))(ErrorMessages.InvalidCorrelationId),
-      Option.when(request.subscriptionId.length > MaxStcIdLength)(ErrorMessages.InvalidStcId),
       Option.when(utrn.isBlank || utrn.length > MaxUtrnLength)(ErrorMessages.InvalidUtrn)
     ).flatten
     if errors.isEmpty then Right(())

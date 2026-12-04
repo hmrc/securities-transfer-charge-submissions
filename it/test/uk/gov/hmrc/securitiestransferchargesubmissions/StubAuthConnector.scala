@@ -18,7 +18,7 @@ package uk.gov.hmrc.securitiestransferchargesubmissions
 
 import uk.gov.hmrc.auth.core.authorise.Predicate
 import uk.gov.hmrc.auth.core.retrieve.Retrieval
-import uk.gov.hmrc.auth.core.{AuthConnector, Enrolment, EnrolmentIdentifier, Enrolments, MissingBearerToken}
+import uk.gov.hmrc.auth.core.{AuthConnector, Enrolments, MissingBearerToken}
 import uk.gov.hmrc.http.HeaderCarrier
 
 import java.util.concurrent.atomic.AtomicReference
@@ -40,8 +40,7 @@ object StubAuthConnector:
   case object NoSession extends Behaviour
   final case class Enrolled(enrolments: Enrolments) extends Behaviour
 
-  def stcEnrolments(stcIds: Seq[String], state: String = "Activated"): Enrolments =
-    Enrolments(stcIds.map(id => Enrolment("HMRC-STC-ORG", Seq(EnrolmentIdentifier("STCID", id)), state)).toSet)
+  def stcEnrolments(stcIds: Seq[String], state: String = "Activated"): Enrolments = StcEnrolments(stcIds, state)
 
   private val defaultBehaviour: Behaviour = Enrolled(stcEnrolments(Seq("sub-id-001")))
 
